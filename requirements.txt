@@ -1,0 +1,3 @@
+# Clone https://github.com/RdSatellite/MyLLMTools into ../MyLLMTools
+# and uncomment the next line to install sgllm in editable mode.
+# -e ../MyLLMTools
