@@ -2,18 +2,17 @@
 
 import sys
 import unittest
-from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import create_autospec
+from unittest.mock import Mock, create_autospec
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.event import WorldEvent
-from app.role import GameMaster, Participant
-from app.loop.gmc import GMCLoop
-from app.situation import Situation
-from app.time import Time
+from core.narrator.gmc import GMCLoop
+from core.narrator.gmc.event import GMCEvent
+from core.narrator.gmc.role import GameMaster, Participant
+from core.narrator.gmc.situation import Situation
+from core.stage.entity import Event
 
 
 class Actor(Participant):
@@ -21,47 +20,45 @@ class Actor(Participant):
         self.intention = intention
         self.seen: list[str] = []
 
-    def perceive(self, *, event: WorldEvent) -> None:
-        self.seen.append(event.description)
+    def perceive(self, *, event: Event) -> None:
+        self.seen.append(event.description())
 
     def desire(self) -> str:
         return self.intention
 
-    def experience(self, *, event: WorldEvent) -> None:
-        self.seen.append(event.description)
+    def experience(self, *, event: Event) -> None:
+        self.seen.append(event.description())
 
 
 class SceneChecks(unittest.TestCase):
     def setUp(self):
         self.start = datetime(2026, 6, 1, 16, 30)
-        self.now = Time(0, self.start)
 
     def test_scene_shares_one_time(self):
         alice, bob = Actor("Collect papers"), Actor("Leave")
-        stage = Situation(self.now, "Classroom", [alice, bob])
-        event = WorldEvent(
-            self.now,
+        stage = Situation(self.start, "Classroom", [alice, bob])
+        event = GMCEvent(
+            self.start,
             "Rain blows through the open window. As Alice reaches for the "
             "scattering papers, Bob turns for the door. Their elbows knock "
             "together and Alice’s umbrella clatters to the floor.",
         )
-        self.assertIs(stage.time, self.now)
-        self.assertIs(event.time, stage.time)
+        self.assertIs(stage.time, self.start)
+        self.assertIs(event.start(), stage.time)
 
     def test_loop_collects_desires_and_limits_disclosure(self):
         alice, bob = Actor("Hide a letter"), Actor("Watch the rain")
         gm = create_autospec(GameMaster, instance=True)
 
-        def scene(seq: int) -> tuple[Situation, WorldEvent]:
-            time = Time(seq, self.start)
-            stage = Situation(time, "Classroom", [alice, bob])
-            return stage, WorldEvent(time, f"Rain and a letter, round {seq}")
+        def scene(number: int) -> tuple[Situation, Event]:
+            stage = Situation(self.start, "Classroom", [alice, bob])
+            return stage, GMCEvent(self.start, f"Rain and a letter, round {number}")
 
         opening = scene(0)
         gm.initialize.return_value = opening
         gm.resolve.side_effect = [scene(1), scene(2)]
         gm.narrow.side_effect = lambda *, participant, situation, event: (
-            event.description if participant is alice else "Rain"
+            event.description() if participant is alice else "Rain"
         )
         loop = GMCLoop(gm)
         with self.assertRaises(RuntimeError):
@@ -77,16 +74,26 @@ class SceneChecks(unittest.TestCase):
         self.assertEqual(alice.seen, [f"Rain and a letter, round {i}" for i in (0, 1, 1, 2)])
         self.assertEqual(gm.narrow.call_count, 6)
 
-    def test_rounds_can_share_a_timestamp_or_skip_ahead(self):
-        reaction = self.now.advance(self.start)
-        self.assertEqual(reaction, Time(1, self.start))
-        later = self.start + timedelta(minutes=20)
-        self.assertEqual(reaction.advance(later), Time(2, later))
-        self.assertEqual(self.now, Time(0, self.start))
-
-    def test_shared_time_is_immutable(self):
-        with self.assertRaises(FrozenInstanceError):
-            self.now.seq = 3
+    def test_loop_preserves_story_time_in_participant_views(self):
+        for seconds in (0, 1200):
+            with self.subTest(seconds=seconds):
+                actor = Mock(wraps=Actor("Wait"))
+                gm = create_autospec(GameMaster, instance=True)
+                later = self.start + timedelta(seconds=seconds)
+                gm.initialize.return_value = (
+                    Situation(self.start, "Classroom", [actor]),
+                    GMCEvent(self.start, "Rain begins."),
+                )
+                gm.resolve.return_value = (
+                    Situation(later, "Classroom", [actor]),
+                    GMCEvent(later, "Rain continues."),
+                )
+                gm.narrow.return_value = "Rain"
+                loop = GMCLoop(gm)
+                loop.initialize()
+                loop.step()
+                self.assertEqual(actor.perceive.call_args.kwargs["event"].start(), self.start)
+                self.assertEqual(actor.experience.call_args.kwargs["event"].start(), later)
 
 
 if __name__ == "__main__":
