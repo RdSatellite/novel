@@ -52,6 +52,25 @@ To inspect each character's perception, intention, and experience alongside the 
 
 The story goes to standard output. The trace goes to standard error and includes private character information.
 
+### Save and reload a story
+
+Each run creates a timestamped JSON file under `stories/` and prints its path to standard error. The script saves after initialization and each completed round. To pick a filename, use `--output stories/rain.json` with a new path.
+
+The recording includes private facts and actor backgrounds. Keep it private when sharing a public transcript. The default `stories/` folder is Git-ignored.
+
+Read the recording offline from the project root with Python.
+
+```python
+from pathlib import Path
+from app.dialogue.store import load
+
+story = load(Path("stories/rain.json"))
+for event in story:
+    print(event.start(), event.location, event.description)
+```
+
+The file preserves story events for later rendering. It omits the API key, participant memory, and pending intentions, so it cannot resume a simulation.
+
 ### Run the offline checks
 
 The scene checks require no API key and make no model requests.

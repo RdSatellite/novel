@@ -4,10 +4,15 @@ import sys
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, create_autospec
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.dialogue import DialogueActor, DialogueEvent, DialogueStory, DialogueWorld
+from app.dialogue.fact import DialogueFactEvent, Observation, Speech
+from app.dialogue.store import load, save
+from core.store import json
 from core.narrator.gmc import GMCLoop
 from core.narrator.gmc.event import GMCEvent
 from core.narrator.gmc.role import GameMaster, Participant
@@ -94,6 +99,59 @@ class SceneChecks(unittest.TestCase):
                 loop.step()
                 self.assertEqual(actor.perceive.call_args.kwargs["event"].start(), self.start)
                 self.assertEqual(actor.experience.call_args.kwargs["event"].start(), later)
+
+
+class StoreChecks(unittest.TestCase):
+    def test_round_trip_preserves_actor_identity_and_views(self):
+        alice = DialogueActor("alice", "Alice", "Has an umbrella.")
+        bob = DialogueActor("bob", "Bob", "Needs a ride.")
+        story = DialogueStory(DialogueWorld("Rain", "School", [alice, bob]))
+        start = datetime(2026, 6, 1, 16, 30)
+        story.append(DialogueEvent(start, "Rain.", [bob]))
+        event = DialogueFactEvent(start, "", [bob, alice], [
+            Speech(alice, "一起走吗？"),
+            Observation("Bus delayed.", (bob,)),
+            Speech(bob, "Maybe.", ()),
+        ], location="Classroom")
+        story.append(event)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "stories" / "rain.json"
+            save(story, path)
+            restored = load(path)
+        first, second = list(restored)
+        a, b = restored.world.actors
+        self.assertIs(type(first), DialogueEvent)
+        self.assertIsInstance(second, DialogueFactEvent)
+        self.assertEqual(second.location, "Classroom")
+        self.assertEqual(second.start(), start)
+        self.assertEqual(second.actors, [b, a])
+        self.assertIs(second.facts[0].speaker, a)
+        for before, after in [(alice, a), (bob, b)]:
+            self.assertEqual(
+                [m.to_dict() for m in event.messages_for(before)],
+                [m.to_dict() for m in second.messages_for(after)],
+            )
+
+    def test_blank_fact_cannot_replace_a_readable_story(self):
+        story = DialogueStory(DialogueWorld("Rain", "School", []))
+        start = datetime(2026, 6, 1, 16, 30)
+        story.append(DialogueFactEvent(start, "Rain.", [], [Observation("Rain.")]))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "story.json"
+            save(story, path)
+            story.append(DialogueFactEvent(start, "", [], [Observation("  ")]))
+            with self.assertRaisesRegex(ValueError, "Empty fact content"):
+                save(story, path)
+            self.assertEqual(len(load(path).events), 1)
+
+    def test_failed_write_keeps_previous_file(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "story.json"
+            json.save({"round": 1}, path)
+            with self.assertRaises(TypeError):
+                json.save({"invalid": object()}, path)
+            self.assertEqual(json.load(path), {"round": 1})
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
 
 if __name__ == "__main__":

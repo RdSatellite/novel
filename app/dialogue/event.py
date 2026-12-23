@@ -15,12 +15,14 @@ class DialogueEvent(Event, HasActors[DialogueActor], Describe):
         self,
         start: datetime,
         description: str,
-        actors: list[DialogueActor]
+        actors: list[DialogueActor],
+        location: str | None = None,
     ) -> None:
 
         self._start = start
         self._description = description
         self._actors = actors.copy()
+        self.location = location
 
     # --- Impl Event --- #
 

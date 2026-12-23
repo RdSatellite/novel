@@ -17,3 +17,6 @@ dist/
 # Local tools
 .agent/
 .vscode/
+
+# Local story recordings may contain private character facts.
+/stories/

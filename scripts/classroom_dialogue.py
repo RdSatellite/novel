@@ -14,8 +14,10 @@ from sgllm.llm.provider.deepseek import DeepSeek
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.dialogue import DialogueActor, DialogueEvent, DialogueStory, DialogueWorld
+from app.dialogue import DialogueActor, DialogueStory, DialogueWorld
+from app.dialogue.fact import DialogueFactEvent, Observation
 from app.dialogue.narrator.gmc import DeepSeekGameMaster
+from app.dialogue.store import save
 from core.narrator.gmc import GMCLoop
 
 
@@ -24,19 +26,21 @@ def classroom() -> DialogueStory:
     bob = DialogueActor("bob", "Bob", "He needs to catch the last bus home.")
     world = DialogueWorld("After School", "A high school on the coast.", [alice, bob])
     story = DialogueStory(world)
-    story.append(DialogueEvent(
+    facts = [
+        Observation("Rain drums on the classroom windows. Only Alice and Bob are left."),
+        Observation("Bob turns his empty schoolbag upside down."),
+        Observation("A pencil rolls across the floor and stops against the tip of Alice's umbrella."),
+    ]
+    story.append(DialogueFactEvent(
         start=datetime(2026, 6, 1, 16, 30),
-        description=(
-            "Rain drums on the classroom windows. Only Alice and Bob are left. "
-            "Bob turns his empty schoolbag upside down. A pencil rolls across "
-            "the floor and stops against the tip of Alice's umbrella."
-        ),
+        description=" ".join(fact.content for fact in facts),
         actors=[alice, bob],
+        facts=facts,
     ))
     return story
 
 
-def run(client: DeepSeek, rounds: int) -> None:
+def run(client: DeepSeek, rounds: int, output: Path) -> None:
     story = classroom()
     gm = DeepSeekGameMaster(client, story, {
         "alice": (
@@ -52,8 +56,11 @@ def run(client: DeepSeek, rounds: int) -> None:
     opening = next(iter(story))
     print(f"{story.world.name} | {opening.start():%H:%M:%S}\n{opening.description}", flush=True)
     loop.initialize()
+    save(story, output)
+    print(f"Story file: {output}", file=sys.stderr, flush=True)
     for turn in range(1, rounds + 1):
         loop.step()
+        save(story, output)
         event = list(story)[-1]
         print(f"\nRound {turn} | {event.start():%H:%M:%S}\n{event.description}", flush=True)
 
@@ -61,8 +68,9 @@ def run(client: DeepSeek, rounds: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a classroom dialogue with DeepSeek.")
     parser.add_argument("--rounds", type=int, default=2, help="Generated passages (default 2)")
+    parser.add_argument("--output", type=Path, help="JSON destination (default: a new file in stories/)")
     parser.add_argument("--trace", action="store_true",
-                        help="Show private character views, intentions and GM decisions on stderr")
+                        help="Show facts, audiences, private views and intentions on stderr")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
@@ -76,8 +84,11 @@ def main() -> None:
     key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("API_KEY")
     if not key:
         parser.error("Set DEEPSEEK_API_KEY in the project .env file")
+    output = args.output or ROOT / "stories" / f"classroom-{datetime.now():%Y%m%d-%H%M%S-%f}.json"
+    if output.suffix.lower() != ".json" or output.exists():
+        parser.error("Choose a new .json file to avoid overwriting a previous run")
     try:
-        run(DeepSeek(api_key=key), args.rounds)
+        run(DeepSeek(api_key=key), args.rounds, output)
     except APIError as exc:
         raise SystemExit(f"DeepSeek request failed ({type(exc).__name__}).") from None
 
