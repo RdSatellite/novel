@@ -50,7 +50,7 @@ To inspect each character's perception, intention, and experience alongside the 
 .\.venv\Scripts\python.exe scripts\classroom_dialogue.py --rounds 5 --trace
 ```
 
-The story goes to standard output. The trace goes to standard error and includes private character information.
+The story goes to standard output. With `--trace`, the script saves a UTF-8 `.trace.log` beside the story JSON and prints both paths to standard error. The trace includes private character information and raw model replies.
 
 ### Save and reload a story
 

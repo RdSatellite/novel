@@ -1,14 +1,24 @@
 """Run with python scripts/check_scene.py from the project root."""
 
+import io
+import json as std_json
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, create_autospec
+from unittest.mock import Mock, create_autospec, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from openai import DefaultHttpxClient, OpenAI
+from sgllm.llm.provider.deepseek import client as deepseek_client
+from sgllm.llm.provider.deepseek import DeepSeek
+from sgllm.llm.tool import ToolCallDecision
+from sgllm.llm.tool.provider.openai import OpenAIToolCall
+
+from scripts.classroom_dialogue import main as classroom_main, run
 from app.dialogue import DialogueActor, DialogueEvent, DialogueStory, DialogueWorld
 from app.dialogue.fact import DialogueFactEvent, Observation, Speech
 from app.dialogue.fact.time import time_facts
@@ -134,6 +144,8 @@ class StoryChecks(unittest.TestCase):
         )
         story = DialogueStory(world, opening=opening)
         client = Mock()
+        client.tool_type.return_value = DeepSeek.tool_type()
+        client.decide_callings.return_value = ToolCallDecision("DONE", "stop", [])
         gm = DeepSeekGameMaster(client, story, {"alice": "Wait", "bob": "Wait"})
         stage, event = gm.initialize()
         self.assertIs(event, story.opening)
@@ -148,7 +160,7 @@ class StoryChecks(unittest.TestCase):
             ],
         }
         replies = iter([
-            passage, {"observations": []},
+            passage, {"observations": []}, {"observations": []}, {"observations": []},
             passage, {"observations": [{"index": 1, "extra_seconds": 2}]},
         ])
         client.send_structured.side_effect = lambda req: req["schema"].model_validate(next(replies))
@@ -157,10 +169,12 @@ class StoryChecks(unittest.TestCase):
                 situation=stage, event=event, desires=[(p, "Wait") for p in stage.participants],
             )
         self.assertIs(story.latest, opening)
+        client.decide_callings.assert_not_called()
         stage, event = gm.resolve(
             situation=stage, event=event, desires=[(p, "Wait") for p in stage.participants],
         )
-        self.assertEqual(client.send_structured.call_count, 4)
+        self.assertEqual(client.send_structured.call_count, 6)
+        client.decide_callings.assert_called_once()
         self.assertIsInstance(event, Elapse)
         self.assertEqual(event.elapse(), timedelta(seconds=3))
         self.assertEqual(stage.time, opening.start() + event.elapse())
@@ -184,7 +198,191 @@ class StoryChecks(unittest.TestCase):
         self.assertEqual([m.content for m in event.messages_for(bob)], ["Alice: Hi", "Note"])
 
 
+class ClassroomChecks(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "classroom.json"
+        self.client = DeepSeek(api_key="offline")
+        self.done = ToolCallDecision("DONE", "stop", [])
+        self.speech = [
+            "Ask Bob", "Listen",
+            '{"location":"Classroom","facts":[{"kind":"speech","speaker":"alice",'
+            '"content":"Go separately?","audience":null}]}',
+        ]
+
+    def simulate(self, replies, decisions, **settings):
+        with patch.object(self.client, "send", side_effect=replies) as send, \
+                patch.object(self.client, "decide_callings", side_effect=decisions) as decide, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            reason = run(self.client, output=self.path, **settings)
+        self.assertEqual(send.call_count, len(replies))
+        self.assertEqual(decide.call_count, len(decisions))
+        return reason, load(self.path)
+
+    def test_limit_excludes_opening(self):
+        reason, story = self.simulate(self.speech * 2, [self.done] * 2, rounds=2)
+        self.assertEqual(reason.code, "max_steps")
+        self.assertEqual(len(story), 3)
+
+    def test_low_thinking_across_tool_calls(self):
+        # Match the HTTP transport used by the installed OpenAI SDK.
+        if DefaultHttpxClient.__bases__[0].__module__ == "httpx2":
+            import httpx2 as http
+        else:
+            import httpx as http
+
+        for trace in (False, True):
+            path = self.path.with_name(f"thinking-{trace}.json")
+            args = ["classroom_dialogue.py", "--rounds", "1", "--output", str(path)]
+            if trace:
+                args.append("--trace")
+            requests = []
+            responses = [{"content": text} for text in self.speech]
+            for i in range(2):
+                responses.append({
+                    "content": None, "reasoning_content": f"private-marker-{i}",
+                    "tool_calls": [{"id": f"call-{i}", "type": "function", "function": {
+                        "name": "read_item", "arguments": '{"category":"actor","key":"bob"}',
+                    }}],
+                })
+            responses.append({"content": "DONE"})
+
+            def respond(request):
+                requests.append(std_json.loads(request.content))
+                message = responses.pop(0)
+                return http.Response(200, request=request, json={"choices": [{
+                    "index": 0, "message": {"role": "assistant", **message},
+                    "finish_reason": "tool_calls" if "tool_calls" in message else "stop",
+                }]})
+
+            transport = http.MockTransport(respond)
+            with OpenAI(api_key="offline", http_client=http.Client(transport=transport)) as sdk, \
+                    patch.object(deepseek_client, "OpenAI", return_value=sdk), \
+                    patch.object(sys, "argv", args), \
+                    patch.dict("os.environ", {"DEEPSEEK_API_KEY": "offline"}), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                classroom_main()
+            self.assertEqual(len(requests), 6)
+            for request in requests:
+                self.assertEqual(request["thinking"], {"type": "enabled"})
+                self.assertEqual(request["reasoning_effort"], "low")
+            history = requests[-1]["messages"]
+            self.assertEqual([m["reasoning_content"] for m in history if m.get("tool_calls")],
+                             ["private-marker-0", "private-marker-1"])
+            self.assertNotIn("private-marker", path.read_text(encoding="utf-8"))
+            if trace:
+                log = path.with_suffix(".trace.log").read_text(encoding="utf-8")
+                self.assertIn("thinking=enabled effort=low", log)
+                self.assertNotIn("private-marker", log)
+
+    def test_trace_preserves_all_rejected_timing_replies(self):
+        replies = [
+            "Ask", "Listen",
+            '{"location":"Classroom","facts":[{"kind":"speech","speaker":"alice",'
+            '"content":"Hi","audience":null},{"kind":"observation","speaker":null,'
+            '"content":"Bob nods.","audience":null}]}',
+            'malformed timing reply',
+            '{"observations":[{"index":0,"extra_seconds":2}]}',
+            '{"observations":[{"index":1,"extra_seconds":0},{"index":1,"extra_seconds":3}]}',
+        ]
+        args = ["classroom_dialogue.py", "--trace", "--output", str(self.path)]
+        with patch.object(sys, "argv", args), \
+                patch.dict("os.environ", {"DEEPSEEK_API_KEY": "offline-test-key"}), \
+                patch.object(DeepSeek, "send", side_effect=replies) as send, \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as console, \
+                self.assertRaisesRegex(ValueError, "Duplicate observation index 1"):
+            classroom_main()
+        self.assertEqual(send.call_count, len(replies))
+        self.assertEqual(len(load(self.path)), 1)
+        path = self.path.with_suffix(".trace.log")
+        self.assertEqual(console.getvalue().splitlines(), [
+            f"Trace file: {path}", f"Story file: {self.path}",
+        ])
+        trace = path.read_text(encoding="utf-8")
+        self.assertIn("[_Timing | Request]", trace)
+        self.assertIn("Attempt 1/3] Failed parse", trace)
+        self.assertIn("Index 0 refers to speech", trace)
+        self.assertIn("Expected observation indices [1], received [1, 1]", trace)
+        self.assertIn("Attempt 3/3] Failed validation: Duplicate observation index 1", trace)
+        self.assertIn("All attempts failed", trace)
+        for reply in replies[-3:]:
+            self.assertIn(repr(reply), trace)
+        self.assertNotIn("offline-test-key", trace)
+
+    def test_invalid_cast_retries_only_the_passage(self):
+        first, second, valid = self.speech
+        replies = [
+            first, second,
+            valid.replace('"alice"', '"unknown"'),
+            valid.replace('"audience":null', '"audience":["unknown"]'),
+            valid,
+        ]
+        reason, story = self.simulate(replies, [self.done], rounds=1)
+        self.assertEqual(reason.code, "max_steps")
+        self.assertEqual(len(story), 2)
+        self.assertEqual(story.latest.facts[0].speaker.tag, "alice")
+
+    def test_corrected_location_stops_and_saves(self):
+        move = OpenAIToolCall(
+            id="move", name="set_location", arguments='{"index":0,"location":"Street"}',
+        )
+        replies = [
+            "Leave", "Follow",
+            '{"location":"Classroom","facts":[{"kind":"observation","speaker":null,'
+            '"content":"They reach the street.","audience":null}]}',
+            '{"observations":[{"index":0,"extra_seconds":10}]}',
+        ]
+        reason, story = self.simulate(
+            replies, [ToolCallDecision("", "tool_calls", [move]), self.done],
+            rounds=5, places=("Classroom",), ending="They part ways.",
+        )
+        self.assertEqual(reason.code, "outside_place")
+        self.assertEqual(len(story), 2)
+        self.assertEqual(story.latest.location, "Street")
+
+    def test_ending_after_mutual_agreement(self):
+        replies = self.speech + [
+            '{"satisfied":false,"reason":"Only a proposal."}',
+            "Wait", "Agree",
+            '{"location":"Classroom","facts":[{"kind":"speech","speaker":"bob",'
+            '"content":"Yes, separately.","audience":null}]}',
+            '{"satisfied":true,"reason":"Both agreed."}',
+        ]
+        reason, story = self.simulate(
+            replies, [self.done] * 2, rounds=5, ending="Both agree to go home separately.",
+        )
+        self.assertEqual(reason.code, "ending")
+        self.assertEqual(len(story), 3)
+
+
 class TimingChecks(unittest.TestCase):
+    def test_bad_indices_retry_without_partial_updates(self):
+        actor = DialogueActor("a", "A", "Student")
+        facts = [Observation("Nods."), Speech(actor, "Hi"), Observation("Leaves.")]
+        for indices in ([0, 0], [0, 1], [0, 9], [0]):
+            with self.subTest(indices=indices):
+                client = Mock()
+                replies = iter([
+                    [{"index": i, "extra_seconds": 99} for i in indices],
+                    [{"index": 2, "extra_seconds": 3}, {"index": 0, "extra_seconds": 1}],
+                ])
+                client.send_structured.side_effect = lambda req: req["schema"].model_validate(
+                    {"observations": next(replies)}
+                )
+                with self.assertLogs("app.dialogue.structured", level="WARNING"):
+                    timed = time_facts(client, facts)
+                self.assertEqual(client.send_structured.call_count, 2)
+                self.assertEqual([f.elapse().total_seconds() for f in timed], [1, 1, 3])
+                self.assertEqual([f.elapse().total_seconds() for f in facts], [0, 1, 0])
+
+    def test_transport_error_propagates_immediately(self):
+        client = Mock()
+        client.send_structured.side_effect = ConnectionError("Offline")
+        with self.assertRaises(ConnectionError):
+            time_facts(client, [Observation("Nods.")])
+        client.send_structured.assert_called_once()
+
     def test_speech_only(self):
         actor = DialogueActor("a", "A", "Student")
         client = Mock()

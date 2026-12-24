@@ -9,7 +9,7 @@ from sgllm.llm.provider.deepseek import DeepSeek
 from sgllm.message import SystemMessage, UserMessage
 
 from core.narrator.gmc.role import GameMaster, Participant
-from core.narrator.gmc.situation import Situation
+from core.narrator.gmc.situation import Situation, State
 from core.stage import Event
 
 from ...fact import DialogueFactEvent, Speech
@@ -18,6 +18,7 @@ from ...fact.time import time_facts
 from ...story import DialogueStory
 from ...structured import send_structured
 from .participant import DeepSeekParticipant
+from .state_agent import reconcile
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,9 @@ class DeepSeekGameMaster(GameMaster):
         self,
         client: DeepSeek,
         story: DialogueStory,
-        briefings: dict[str, str]
+        briefings: dict[str, str],
+        *,
+        initial_state: State | None = None,
     ) -> None:
 
         # Verify event
@@ -80,6 +83,7 @@ class DeepSeekGameMaster(GameMaster):
         self._client = client
         self._story = story
         self._stage: Situation | None = None
+        self._initial_state = initial_state or {}
 
         # Init actors and participants
         actors = opening.actors
@@ -104,12 +108,12 @@ class DeepSeekGameMaster(GameMaster):
         if situation is not self._stage or event is not self._story.latest:
             raise ValueError("Expected the current dialogue scene")
 
-    def _request(self, location: str, intentions: dict[str, str]) -> _Passage:
+    def _request(self, situation: Situation, intentions: dict[str, str]) -> _Passage:
         """
         Build request and pushes the story.
 
         Args:
-            location: where the current event happens.
+            situation: the scene immediately before resolution.
             intentions: current actors' intentions.
 
         Returns:
@@ -130,9 +134,15 @@ class DeepSeekGameMaster(GameMaster):
                 for tag, actor in self._cast.items()
             },
             "story": history,
-            "location": location,
+            "location": situation.location,
+            "state": situation.state,
             "intentions": intentions,
         }
+
+        def validate(passage: _Passage) -> None:
+            for fact in passage.facts:
+                fact.validate_cast(self._cast)
+
         return send_structured(
             self._client,
             {
@@ -141,21 +151,32 @@ class DeepSeekGameMaster(GameMaster):
                     SystemMessage(_RULES),
                     UserMessage(json.dumps(context, ensure_ascii=False)),
                 ],
-            }
+            },
+            validate=validate,
         )
 
-    def _publish(self, event: DialogueFactEvent) -> tuple[Situation, DialogueFactEvent]:
-        """
-        Publish an event.
+    def _publish(
+        self,
+        event: DialogueFactEvent,
+        previous: DialogueFactEvent | None = None,
+    ) -> tuple[Situation, DialogueFactEvent]:
+        """Publish the authored opening or commit a fully reconciled continuation."""
 
-        Args:
-            event: the event to publish.
-        """
-
-        if not event.location:
+        # 1. Verify & prepare state
+        if not event.location or not event.location.strip():
             raise ValueError("A running scene needs a location")
-        self._stage = Situation(event.start(), event.location, list(self._players.values()))
-        return self._stage, event
+        state = self._initial_state if self._stage is None else self._stage.state
+
+        # 2. Update states via reconcile
+        draft = Situation(event.start(), event.location, list(self._players.values()), state)
+        if previous is not None:
+            reconcile(self._client, self._story.world, previous, event, draft)
+            event.location = draft.location
+            self._story.append(event)
+
+        self._stage = draft
+        return draft, event
+
 
     # --- Impl GameMaster --- #
 
@@ -200,6 +221,8 @@ class DeepSeekGameMaster(GameMaster):
 
         # 1. Check whether current event and received intensions
         self._check(situation, event)
+        if not isinstance(event, DialogueFactEvent):
+            raise TypeError("Expected a dialogue fact event")
         intentions = {self._tag(p): text for p, text in desires}
         if len(desires) != len(intentions) or intentions.keys() != self._players.keys():
             raise ValueError("Expected one intention per speaker")
@@ -208,7 +231,7 @@ class DeepSeekGameMaster(GameMaster):
         turn = len(self._story)
         logger.debug("[Round %d | GM] Resolving intentions %s", turn,
                      json.dumps(intentions, ensure_ascii=False))
-        passage = self._request(situation.location, intentions)
+        passage = self._request(situation, intentions)
 
         # 3. Resolve facts and next event
         facts = [item.materialize(self._cast) for item in passage.facts]
@@ -218,11 +241,12 @@ class DeepSeekGameMaster(GameMaster):
             facts=time_facts(self._client, facts),
             location=passage.location
         )
-        self._story.append(next_event)
+
+        # 4. Reconcile the draft before publishing it to the loop
+        stage, next_event = self._publish(next_event, previous=event)
         logger.debug("[Round %d | Resolution | %s | %s | +%ds] %s",
-                     turn, next_event.start(), passage.location,
+                     turn, next_event.start(), stage.location,
                      next_event.elapse().total_seconds(), next_event.description)
         _trace_facts(f"Round {turn}", next_event)
 
-        # 4. Continue to publish next event
-        return self._publish(next_event)
+        return stage, next_event

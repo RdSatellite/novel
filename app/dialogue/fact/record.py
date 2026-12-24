@@ -26,21 +26,22 @@ class _StoredFact(BaseModel):
             raise ValueError("Empty fact content")
         return value
 
-    def materialize(self, cast: dict[str, DialogueActor]) -> Speech | Observation:
-        """Resolve actor tags to the original cast members."""
-
-        audience = None
-        if self.audience is not None:
-            if not set(self.audience) <= cast.keys():
-                raise ValueError("Unknown audience tag")
-            audience = tuple(cast[tag] for tag in self.audience)
-
+    def validate_cast(self, cast: dict[str, DialogueActor]) -> None:
+        """Check all actor references without creating a fact."""
+        if self.audience is not None and not set(self.audience) <= cast.keys():
+            raise ValueError("Unknown audience tag")
         if self.kind == "speech":
             if self.speaker is None or self.speaker not in cast:
                 raise ValueError("Speech requires a known speaker tag")
-            return Speech(cast[self.speaker], self.content, audience)
-        if self.speaker is not None:
+        elif self.speaker is not None:
             raise ValueError("An observation cannot have a speaker")
+
+    def materialize(self, cast: dict[str, DialogueActor]) -> Speech | Observation:
+        """Resolve actor tags to the original cast members."""
+        self.validate_cast(cast)
+        audience = None if self.audience is None else tuple(cast[tag] for tag in self.audience)
+        if self.speaker is not None:
+            return Speech(cast[self.speaker], self.content, audience)
         return Observation(self.content, audience)
 
     @classmethod

@@ -2,5 +2,13 @@
 
 from .gm import DeepSeekGameMaster
 from .participant import DeepSeekParticipant
+from .exit import DialogueExitNode
+from .loop import DialogueLoop
 
-__all__ = ["DeepSeekGameMaster", "DeepSeekParticipant"]
+
+__all__ = [
+    "DeepSeekGameMaster",
+    "DeepSeekParticipant",
+    "DialogueExitNode",
+    "DialogueLoop"
+]
