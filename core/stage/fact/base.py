@@ -1,24 +1,26 @@
-# base.py (stage.fact.base) gives basic definition of Fact
+# base.py (stage.fact.base) defines facts and their ordered projection into messages.
 
-from abc import ABC
-from typing import Protocol, runtime_checkable
+from abc import ABC, abstractmethod
+from typing import Protocol, Sequence, runtime_checkable
 
 from sgllm.message import BaseMessage
+
 from ..entity.event import Event
 
 
 @runtime_checkable
 class Fact(Protocol):
+    """Atomic fact in the story."""
 
     def to_messages(self) -> list[BaseMessage]:
-        """Get messages form of this Fact."""
+        """Return messages visible to observer actor, or public if omitted."""
         ...
 
 
 class FactEvent(Event, ABC):
-    """Fact formed Event"""
+    """Events that consists of facts."""
 
     @property
-    def facts(self) -> list[Fact]:
+    def facts(self) -> Sequence[Fact]:
         """The facts contained in this Event."""
         ...

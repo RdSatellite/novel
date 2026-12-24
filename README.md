@@ -42,7 +42,7 @@ Set `DEEPSEEK_API_KEY` in `.env`. Keep the key private. Git ignores `.env`.
 .\.venv\Scripts\python.exe scripts\classroom_dialogue.py
 ```
 
-The default run generates two rounds. With Alice and Bob, a successful run makes one DeepSeek request for the opening and three per round. API usage may incur charges.
+The default run generates two rounds. With Alice and Bob, the authored opening requires no model request. Each successful round makes three DeepSeek requests plus one timing request if the round contains observations. API usage may incur charges.
 
 To inspect each character's perception, intention, and experience alongside the Game Master's decisions, enable tracing.
 

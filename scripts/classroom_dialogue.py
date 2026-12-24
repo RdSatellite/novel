@@ -25,19 +25,19 @@ def classroom() -> DialogueStory:
     alice = DialogueActor("alice", "Alice", "She likes Bob but hasn't told him.")
     bob = DialogueActor("bob", "Bob", "He needs to catch the last bus home.")
     world = DialogueWorld("After School", "A high school on the coast.", [alice, bob])
-    story = DialogueStory(world)
     facts = [
         Observation("Rain drums on the classroom windows. Only Alice and Bob are left."),
         Observation("Bob turns his empty schoolbag upside down."),
         Observation("A pencil rolls across the floor and stops against the tip of Alice's umbrella."),
     ]
-    story.append(DialogueFactEvent(
+    opening = DialogueFactEvent(
         start=datetime(2026, 6, 1, 16, 30),
         description=" ".join(fact.content for fact in facts),
         actors=[alice, bob],
         facts=facts,
-    ))
-    return story
+        location="Classroom",
+    )
+    return DialogueStory(world, opening=opening)
 
 
 def run(client: DeepSeek, rounds: int, output: Path) -> None:
@@ -53,7 +53,8 @@ def run(client: DeepSeek, rounds: int, output: Path) -> None:
         ),
     })
     loop = GMCLoop(gm)
-    opening = next(iter(story))
+    opening = story.opening
+    assert opening is not None
     print(f"{story.world.name} | {opening.start():%H:%M:%S}\n{opening.description}", flush=True)
     loop.initialize()
     save(story, output)
@@ -61,7 +62,8 @@ def run(client: DeepSeek, rounds: int, output: Path) -> None:
     for turn in range(1, rounds + 1):
         loop.step()
         save(story, output)
-        event = list(story)[-1]
+        event = story.latest
+        assert event is not None
         print(f"\nRound {turn} | {event.start():%H:%M:%S}\n{event.description}", flush=True)
 
 

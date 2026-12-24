@@ -1,11 +1,12 @@
 # event.py (dialogue.fact.event) groups facts from one passage of dialogue.
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sgllm.message import BaseMessage
 
-from core.stage.fact.base import Fact, FactEvent
+from core.stage.fact.base import FactEvent
+from core.stage.fact.time import Elapse
 
 from ..actor import DialogueActor
 from ..event import DialogueEvent
@@ -13,7 +14,7 @@ from .observation import Observation
 from .speech import Speech
 
 
-class DialogueFactEvent(DialogueEvent, FactEvent):
+class DialogueFactEvent(DialogueEvent, FactEvent, Elapse):
     """DialogueEvent managed by facts."""
 
     def __init__(
@@ -32,8 +33,26 @@ class DialogueFactEvent(DialogueEvent, FactEvent):
             if fact.audience is not None and any(a not in actors for a in fact.audience):
                 raise ValueError("Audience must belong to the scene")
 
-    def messages_for(self, observer: DialogueActor) -> list[BaseMessage]:
-        if observer not in self.actors:
+    @classmethod
+    def continuation(
+        cls,
+        previous: datetime,
+        actors: list[DialogueActor],
+        facts: Sequence[Speech | Observation],
+        location: str,
+    ) -> "DialogueFactEvent":
+        """Publish at the previous clock plus the realized facts' contributions."""
+
+        public = [m.content or "" for fact in facts for m in fact.to_messages()]
+        return cls(previous + cls._duration(facts), "\n".join(public), actors, facts, location)
+
+    @staticmethod
+    def _duration(facts: Sequence[Elapse]) -> timedelta:
+        return sum((fact.elapse() for fact in facts), timedelta())
+
+    def messages_for(self, observer: DialogueActor | None = None) -> list[BaseMessage]:
+        """Return public messages by default, or a scene actor's view."""
+        if observer is not None and observer not in self.actors:
             raise ValueError("Observer must belong to the scene")
         return [
             message
@@ -44,5 +63,10 @@ class DialogueFactEvent(DialogueEvent, FactEvent):
     # --- Impl FactEvent --- #
 
     @property
-    def facts(self) -> list[Fact]:
+    def facts(self) -> list[Speech | Observation]:
         return list(self._facts)
+
+    # --- Impl Elapse --- #
+
+    def elapse(self) -> timedelta:
+        return self._duration(self._facts)

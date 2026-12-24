@@ -11,7 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.dialogue import DialogueActor, DialogueEvent, DialogueStory, DialogueWorld
 from app.dialogue.fact import DialogueFactEvent, Observation, Speech
+from app.dialogue.fact.time import time_facts
 from app.dialogue.store import load, save
+from core.stage.fact.time import Elapse
 from core.store import json
 from core.narrator.gmc import GMCLoop
 from core.narrator.gmc.event import GMCEvent
@@ -101,6 +103,119 @@ class SceneChecks(unittest.TestCase):
                 self.assertEqual(actor.experience.call_args.kwargs["event"].start(), later)
 
 
+class StoryChecks(unittest.TestCase):
+    def test_history_uses_insertion_order(self):
+        world = DialogueWorld("Rain", "School", [])
+        story = DialogueStory(world)
+        self.assertIsNone(story.opening)
+        self.assertIsNone(story.latest)
+        when = datetime(2026, 6, 1, 16, 30)
+        first = DialogueEvent(when, "Rain.", [])
+        second = DialogueEvent(when, "Wind.", [])
+        story.append(first)
+        story.append(second)
+        story.events.clear()
+        self.assertIs(story.opening, first)
+        self.assertIs(story.latest, second)
+        self.assertEqual(len(story), 2)
+        guest = DialogueActor("guest", "Guest", "Outside the cast")
+        with self.assertRaises(ValueError):
+            DialogueStory(world, opening=DialogueEvent(when, "Rain.", [guest]))
+
+    def test_authored_opening_and_one_resolution(self):
+        from app.dialogue.narrator.gmc import DeepSeekGameMaster
+
+        alice = DialogueActor("alice", "Alice", "Student")
+        bob = DialogueActor("bob", "Bob", "Student")
+        world = DialogueWorld("Rain", "School", [alice, bob])
+        opening = DialogueFactEvent(
+            datetime(2026, 6, 1, 16, 30), "Rain.", world.actors,
+            [Observation("Rain.")], location="Classroom",
+        )
+        story = DialogueStory(world, opening=opening)
+        client = Mock()
+        gm = DeepSeekGameMaster(client, story, {"alice": "Wait", "bob": "Wait"})
+        stage, event = gm.initialize()
+        self.assertIs(event, story.opening)
+        self.assertEqual(stage.location, "Classroom")
+        self.assertEqual(client.mock_calls, [])
+
+        passage = {
+            "location": "Doorway",
+            "facts": [
+                {"kind": "speech", "speaker": "alice", "content": "Hi", "audience": None},
+                {"kind": "observation", "speaker": None, "content": "Note", "audience": ["bob"]},
+            ],
+        }
+        replies = iter([
+            passage, {"observations": []},
+            passage, {"observations": [{"index": 1, "extra_seconds": 2}]},
+        ])
+        client.send_structured.side_effect = lambda req: req["schema"].model_validate(next(replies))
+        with self.assertRaisesRegex(ValueError, "Missing observation"):
+            gm.resolve(
+                situation=stage, event=event, desires=[(p, "Wait") for p in stage.participants],
+            )
+        self.assertIs(story.latest, opening)
+        stage, event = gm.resolve(
+            situation=stage, event=event, desires=[(p, "Wait") for p in stage.participants],
+        )
+        self.assertEqual(client.send_structured.call_count, 4)
+        self.assertIsInstance(event, Elapse)
+        self.assertEqual(event.elapse(), timedelta(seconds=3))
+        self.assertEqual(stage.time, opening.start() + event.elapse())
+        self.assertEqual(stage.time, event.start())
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "story.json"
+            save(story, path)
+            restored = load(path).latest
+            self.assertIsInstance(restored, DialogueFactEvent)
+            self.assertEqual(restored.elapse(), event.elapse())
+            self.assertEqual(restored.facts[1].elapse(), timedelta(seconds=2))
+            self.assertEqual(restored.start(), event.start())
+        self.assertIs(story.latest, event)
+        self.assertEqual(len(story), 2)
+        self.assertEqual(opening.location, "Classroom")
+        self.assertEqual(event.location, "Doorway")
+        with self.assertRaisesRegex(ValueError, "Observer must belong"):
+            event.messages_for(DialogueActor("guest", "Guest", "Outside the cast"))
+        self.assertEqual([m.content for m in event.messages_for()], ["Alice: Hi"])
+        self.assertEqual([m.content for m in event.messages_for(alice)], ["Hi"])
+        self.assertEqual([m.content for m in event.messages_for(bob)], ["Alice: Hi", "Note"])
+
+
+class TimingChecks(unittest.TestCase):
+    def test_speech_only(self):
+        actor = DialogueActor("a", "A", "Student")
+        client = Mock()
+        facts = [Speech(actor, "x" * n) for n in (1, 15, 16)]
+        timed = time_facts(client, facts)
+        self.assertEqual([f.elapse().total_seconds() for f in timed], [1, 1, 2])
+        self.assertEqual(client.mock_calls, [])
+
+    def test_overlapping_and_sequential_actions(self):
+        actor = DialogueActor("a", "A", "Student")
+        facts = [Observation("Nods."), Speech(actor, "Yes."), Observation("Leaves.")]
+        client = Mock()
+        client.send_structured.side_effect = lambda req: req["schema"].model_validate({
+            "observations": [{"index": 2, "extra_seconds": 4}, {"index": 0, "extra_seconds": 0}],
+        })
+        timed = time_facts(client, facts)
+        self.assertEqual([f.elapse().total_seconds() for f in timed], [0, 1, 4])
+        self.assertIs(timed[1], facts[1])
+        client.send_structured.assert_called_once()
+
+    def test_invalid_estimates(self):
+        actor = DialogueActor("a", "A", "Student")
+        client = Mock()
+        for pairs in [[(0, -1)], [(0, 1.5)], [(0, True)], [(0, 1), (0, 2)], [(1, 2)], [(9, 0)]]:
+            with self.subTest(pairs=pairs), self.assertRaises(ValueError):
+                client.send_structured.side_effect = lambda req: req["schema"].model_validate({
+                    "observations": [{"index": i, "extra_seconds": s} for i, s in pairs],
+                })
+                time_facts(client, [Observation("Nods."), Speech(actor, "Yes.")])
+
+
 class StoreChecks(unittest.TestCase):
     def test_round_trip_preserves_actor_identity_and_views(self):
         alice = DialogueActor("alice", "Alice", "Has an umbrella.")
@@ -119,6 +234,8 @@ class StoreChecks(unittest.TestCase):
             save(story, path)
             restored = load(path)
         first, second = list(restored)
+        self.assertIs(restored.opening, first)
+        self.assertIs(restored.latest, second)
         a, b = restored.world.actors
         self.assertIs(type(first), DialogueEvent)
         self.assertIsInstance(second, DialogueFactEvent)

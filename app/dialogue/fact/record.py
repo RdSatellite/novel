@@ -11,7 +11,7 @@ from .observation import Observation
 from .speech import Speech
 
 
-class FactRecord(BaseModel):
+class _StoredFact(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["speech", "observation"]
@@ -44,7 +44,7 @@ class FactRecord(BaseModel):
         return Observation(self.content, audience)
 
     @classmethod
-    def from_fact(cls, fact: Fact) -> "FactRecord":
+    def from_fact(cls, fact: Fact) -> "_StoredFact":
         if not isinstance(fact, (Speech, Observation)):
             raise TypeError("Unsupported dialogue fact")
         return cls(
