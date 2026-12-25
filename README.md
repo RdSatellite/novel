@@ -2,7 +2,7 @@
 
 Visual Novel Manager & Generator framework for my friends who love literature.
 
-WIP.
+Simulate a scene once, then tell it in different voices. The **Narrator** resolves what the characters try to do and records what happens in a `Story`. A **Renderer** turns that same sequence of events into prose. You can compare several interpretations without running the simulation again.
 
 > Sega Lee
 > 
@@ -36,13 +36,56 @@ Copy-Item .env.example .env
 
 Set `DEEPSEEK_API_KEY` in `.env`. Keep the key private. Git ignores `.env`.
 
-### Run the story
+### Record the scene
+
+Start with a short recording. The examples below all use this file.
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\classroom_dialogue.py
+.\.venv\Scripts\python.exe -X utf8 scripts\classroom_dialogue.py --output stories/rain.json
 ```
 
-The default run generates two rounds. With Alice and Bob, the authored opening requires no model request. Each successful round makes three DeepSeek requests plus one timing request if the round contains observations. API usage may incur charges.
+The default run generates two rounds after the authored opening. Each round asks Alice and Bob for their intentions, lets the Game Master resolve them, estimates elapsed time and updates the scene state. The number of DeepSeek requests varies. Both simulation and rendering may incur API charges.
+
+The script prints the scene and saves the opening and each completed round to the same JSON file. It requires a new filename. Omit `--output` to get a timestamped file under `stories/`, then substitute that path in the examples below.
+
+### Turn the recording into prose
+
+**Plodder** writes a plain chronological account for readers who want to know what happened without reading the simulation log.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\render_plodder.py stories/rain.json -o stories/rain.txt
+```
+
+Read the result in the terminal or open `stories/rain.txt`. Omit `-o` to print only. Plodder won't overwrite an existing file.
+
+**Literary Renderers** can give the same moment different meanings. For example, when Bob moves to the edge of Alice's umbrella, one writer might dwell on his politeness while another follows the rain down his sleeve.
+
+Compare two drafts in the language of the recorded scene.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\render_writers.py stories/rain.json --writer austen --writer kawabata --story-language
+```
+
+Open `stories/rain.writers/austen.txt` and `stories/rain.writers/kawabata.txt` side by side. To generate all six interpretations in each writer's usual language, run the script without either option.
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\render_writers.py stories/rain.json
+```
+
+| Literary inspiration | `--writer` | Default language |
+| --- | --- | --- |
+| Anton Chekhov | `chekhov` | Russian |
+| Jane Austen | `austen` | English |
+| Ernest Hemingway | `hemingway` | English |
+| Yasunari Kawabata | `kawabata` | Japanese |
+| O. Henry | `ohenry` | English |
+| Marcel Proust | `proust` | French |
+
+The default-language drafts go to `stories/rain.writers/native/`. The script skips existing manuscripts. Use `-o` with a new directory to generate another set.
+
+Each Renderer sends the whole visible scene to DeepSeek in one structured request, with up to two retries for invalid responses. This works best for short stories. All seven use public facts and plain event descriptions. Literary Renderers also receive the setting and character backgrounds, so their prose may reveal private details or imagine thoughts. The saved recording stays unchanged.
+
+### Inspect the simulation
 
 To inspect each character's perception, intention, and experience alongside the Game Master's decisions, enable tracing.
 
@@ -52,13 +95,11 @@ To inspect each character's perception, intention, and experience alongside the 
 
 The story goes to standard output. With `--trace`, the script saves a UTF-8 `.trace.log` beside the story JSON and prints both paths to standard error. The trace includes private character information and raw model replies.
 
-### Save and reload a story
-
-Each run creates a timestamped JSON file under `stories/` and prints its path to standard error. The script saves after initialization and each completed round. To pick a filename, use `--output stories/rain.json` with a new path.
-
 The recording includes private facts and actor backgrounds. Keep it private when sharing a public transcript. The default `stories/` folder is Git-ignored.
 
-Read the recording offline from the project root with Python.
+### Work with a Story in Python
+
+Load the recording as a `DialogueStory` and inspect its events offline.
 
 ```python
 from pathlib import Path
@@ -69,12 +110,28 @@ for event in story:
     print(event.start(), event.location, event.description)
 ```
 
-The file preserves story events for later rendering. It omits the API key, participant memory, and pending intentions, so it cannot resume a simulation.
+The recording omits participant memory and pending intentions, so it cannot resume a simulation. To render the loaded object, pass it to a Renderer. Both calls below use DeepSeek and return strings.
+
+```python
+import os
+from dotenv import load_dotenv
+from sgllm.llm.provider.deepseek import DeepSeek
+
+from app.dialogue.renderer import PlodderRenderer
+from app.render import AustenRenderer
+
+load_dotenv(".env", encoding="utf-8-sig")
+client = DeepSeek(api_key=os.environ["DEEPSEEK_API_KEY"])
+
+print(PlodderRenderer(client).render(story))
+print(AustenRenderer(client).render(story))
+```
 
 ### Run the offline checks
 
-The scene checks require no API key and make no model requests.
+The simulation and Renderer checks require no API key and make no live model requests.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\check_scene.py
+.\.venv\Scripts\python.exe scripts\check_writers.py
 ```
