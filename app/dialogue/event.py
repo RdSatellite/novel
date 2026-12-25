@@ -31,6 +31,10 @@ class DialogueEvent(Event, HasActors[DialogueActor], Describe):
 
     # --- Impl HasActors --- #
 
+    @classmethod
+    def actor_type(cls) -> type[DialogueActor]:
+        return DialogueActor
+
     @property
     def actors(self) -> list[DialogueActor]:
         return self._actors.copy()

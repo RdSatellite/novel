@@ -29,7 +29,11 @@ class DialogueWorld(World, HasActors[DialogueActor], Describe):
     def name(self) -> str:
         return self._name
 
-    # --- Imple HasActors --- #
+    # --- Impl HasActors --- #
+
+    @classmethod
+    def actor_type(cls) -> type[DialogueActor]:
+        return DialogueActor
 
     @property
     def actors(self) -> list[DialogueActor]:

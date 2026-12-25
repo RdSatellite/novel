@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 from sgllm.message import BaseMessage
 
+from core.stage.binding import FactBinding
 from core.stage.fact.base import FactEvent
 from core.stage.fact.time import Elapse
 
@@ -14,7 +15,12 @@ from .observation import Observation
 from .speech import Speech
 
 
-class DialogueFactEvent(DialogueEvent, FactEvent, Elapse):
+class DialogueFactEvent(
+    DialogueEvent,
+    FactEvent,
+    FactBinding[Speech | Observation],
+    Elapse,
+):
     """DialogueEvent managed by facts."""
 
     def __init__(
@@ -59,6 +65,12 @@ class DialogueFactEvent(DialogueEvent, FactEvent, Elapse):
             for fact in self._facts
             for message in fact.to_messages(observer)
         ]
+
+    # --- Impl FactBinding --- #
+
+    @classmethod
+    def fact_types(cls) -> tuple[type[Speech], type[Observation]]:
+        return Speech, Observation
 
     # --- Impl FactEvent --- #
 
