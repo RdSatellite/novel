@@ -11,14 +11,16 @@ from core.stage.fact.time import Elapse
 
 from ..actor import DialogueActor
 from ..event import DialogueEvent
+from .narration import Narration
 from .observation import Observation
 from .speech import Speech
+from .types import DialogueFact
 
 
 class DialogueFactEvent(
     DialogueEvent,
     FactEvent,
-    FactBinding[Speech | Observation],
+    FactBinding[DialogueFact],
     Elapse,
 ):
     """DialogueEvent managed by facts."""
@@ -28,12 +30,14 @@ class DialogueFactEvent(
         start: datetime,
         description: str,
         actors: list[DialogueActor],
-        facts: Sequence[Speech | Observation],
+        facts: Sequence[DialogueFact],
         location: str | None = None,
     ) -> None:
         super().__init__(start, description, actors, location)
         self._facts = tuple(facts)
         for fact in self._facts:
+            if isinstance(fact, Narration):
+                continue
             if isinstance(fact, Speech) and fact.speaker not in actors:
                 raise ValueError("Speaker must belong to the scene")
             if fact.audience is not None and any(a not in actors for a in fact.audience):
@@ -44,7 +48,7 @@ class DialogueFactEvent(
         cls,
         previous: datetime,
         actors: list[DialogueActor],
-        facts: Sequence[Speech | Observation],
+        facts: Sequence[DialogueFact],
         location: str,
     ) -> "DialogueFactEvent":
         """Publish at the previous clock plus the realized facts' contributions."""
@@ -66,17 +70,17 @@ class DialogueFactEvent(
             for message in fact.to_messages(observer)
         ]
 
-    # --- Impl FactBinding --- #
-
-    @classmethod
-    def fact_types(cls) -> tuple[type[Speech], type[Observation]]:
-        return Speech, Observation
-
     # --- Impl FactEvent --- #
 
     @property
-    def facts(self) -> list[Speech | Observation]:
+    def facts(self) -> list[DialogueFact]:
         return list(self._facts)
+
+    # --- Impl FactBinding --- #
+
+    @classmethod
+    def fact_types(cls) -> tuple[type[Speech], type[Observation], type[Narration]]:
+        return Speech, Observation, Narration
 
     # --- Impl Elapse --- #
 

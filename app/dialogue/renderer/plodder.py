@@ -8,7 +8,8 @@ from sgllm.llm import StructuredReq
 from core.renderer import SimpleRenderer
 
 from ..event import DialogueEvent
-from ..fact import DialogueFactEvent, Speech
+from ..fact import DialogueFactEvent
+from ..fact.record import reader_facts
 from ..story import DialogueStory
 from ..structured import send_structured
 
@@ -34,6 +35,8 @@ actions and replies into paragraphs. Retell conversations in your own words
 when that makes them easier to follow. Keep the details that explain a
 decision or change, including times and places when they matter.
 
+Keep narrated intervals clear. Narration is for the reader and does not
+establish what each person witnessed.
 Give reasons only when the record supplies them. Leave unanswered questions
 open. Do not invent thoughts, actions or an ending. Return only the story
 in paragraphs, without log entries, headings or commentary.
@@ -45,11 +48,7 @@ def _passage(event: DialogueEvent) -> dict[str, object] | None:
 
     passage: dict[str, object] = {"time": event.start().isoformat(), "location": event.location}
     if isinstance(event, DialogueFactEvent):
-        facts = [
-            {"speaker": fact.speaker.name, "speech": fact.content}
-            if isinstance(fact, Speech) else {"observation": fact.content}
-            for fact in event.facts if fact.audience is None
-        ]
+        facts = reader_facts(event.facts, use_tags=False)
         if not facts:
             return None
         passage["facts"] = facts

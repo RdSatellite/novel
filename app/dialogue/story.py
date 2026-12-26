@@ -4,13 +4,13 @@ from core.stage import StoryLog
 from core.stage.binding import FactBinding
 
 from .event import DialogueEvent
-from .fact import DialogueFactEvent, Observation, Speech
+from .fact import DialogueFact, DialogueFactEvent, Narration, Observation, Speech
 from .world import DialogueWorld
 
 
 class DialogueStory(
     StoryLog[DialogueWorld, DialogueEvent],
-    FactBinding[Speech | Observation]
+    FactBinding[DialogueFact],
 ):
 
     def append(self, event: DialogueEvent) -> None:
@@ -21,7 +21,7 @@ class DialogueStory(
                 raise ValueError(f"Actor outside this world: {actor.tag}")
         super().append(event)
 
-    # --- Impl Story (StoryLog) --- #
+    # --- Impl Story --- #
 
     @classmethod
     def world_type(cls) -> type[DialogueWorld]:
@@ -30,11 +30,11 @@ class DialogueStory(
     @classmethod
     def event_types(cls) -> tuple[type[DialogueFactEvent], type[DialogueEvent]]:
         return DialogueFactEvent, DialogueEvent
-        
+
     # --- Impl FactBinding --- #
 
     @classmethod
-    def fact_types(cls) -> tuple[type[Speech], type[Observation]]:
+    def fact_types(cls) -> tuple[type[Speech], type[Observation], type[Narration]]:
         return DialogueFactEvent.fact_types()   # use FactEvent fact types.
 
 

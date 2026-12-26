@@ -7,7 +7,8 @@ from pydantic import BaseModel
 from sgllm.llm import StructuredLLM, StructuredReq
 
 from app.dialogue import DialogueEvent, DialogueStory
-from app.dialogue.fact import DialogueFactEvent, Speech
+from app.dialogue.fact import DialogueFactEvent
+from app.dialogue.fact.record import reader_facts
 from app.dialogue.structured import send_structured
 from core.renderer import SimpleRenderer
 
@@ -23,6 +24,8 @@ Read it all first. Render the scene in order, including the opening and the
 last exchange. Keep the speakers, physical actions, practical constraints and
 outcome intact. Dialogue can be recast in your own words. Keep its meaning.
 
+Narration describes elapsed world time. Preserve the interval. Characters
+only know what they could perceive during it.
 The cast notes are for the writer. People do not automatically know each
 other's secrets. Imagine sensations, small details and private thoughts
 consistent with the record. Do not invent consequential actions, a shared
@@ -42,11 +45,7 @@ def _scene(event: DialogueEvent) -> dict[str, object] | None:
         "present": [actor.tag for actor in event.actors],
     }
     if isinstance(event, DialogueFactEvent):
-        facts = [
-            {"speaker": fact.speaker.tag, "speech": fact.content}
-            if isinstance(fact, Speech) else {"observation": fact.content}
-            for fact in event.facts if fact.audience is None
-        ]
+        facts = reader_facts(event.facts, use_tags=True)
         if not facts:
             return None
         scene["facts"] = facts

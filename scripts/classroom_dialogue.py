@@ -173,8 +173,10 @@ def run(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a classroom dialogue with DeepSeek.")
     parser.add_argument("--rounds", type=int, default=2, help="Maximum generated rounds (default 2)")
-    parser.add_argument("--place", action="append", help=(
-        "Allowed location. Repeat to replace the default list of Classroom, Corridor and School gate."
+    parser.add_argument("--place", action="append", metavar="DESCRIPTION", help=(
+        "Describe a story boundary, e.g. \"Alice's school\". Repeat for multiple places. "
+        "The judge stops the scene only when it is clearly outside all supplied places. "
+        "Supplying any replaces the defaults (Classroom, Corridor, School gate)."
     ))
     parser.add_argument("--ending", help="Optional author condition judged after each eligible round")
     parser.add_argument("--output", type=Path, help="JSON destination (default: a new file in stories/)")

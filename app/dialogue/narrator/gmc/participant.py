@@ -27,7 +27,7 @@ class DeepSeekParticipant(Participant):
     def _read(event: Event) -> str:
         if not isinstance(event, GMCEvent):
             raise TypeError("Expected a narrowed GMC event.")
-        return event.description()
+        return f"{event.description()}\nScene time after these events: {event.start().isoformat()}"
 
     # --- Impl Participant --- #
 
@@ -51,6 +51,7 @@ class DeepSeekParticipant(Participant):
             text = self._client.send({"messages": [
                 SystemMessage(
                     "You are the named speaker. Use the language of the scene. "
+                    "Use scene time to track chronology even if you cannot see a clock. "
                     "Give one brief first-person intention, including any exact "
                     "words you want to say. You may stay silent. Leave other "
                     "people's actions and the outcome undecided."

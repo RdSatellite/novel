@@ -3,10 +3,10 @@
 from abc import ABC, abstractmethod
 from typing import Protocol, runtime_checkable
 
-from ..feature import Describe, Tag
+from ..feature import Described
 
 
-class Place(Describe, Tag, ABC):
+class Place(Described, ABC):
     """The place in the game"""
 
 

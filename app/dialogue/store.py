@@ -11,7 +11,7 @@ from core.store import json
 
 from .actor import DialogueActor
 from .event import DialogueEvent
-from .fact import DialogueFactEvent, Observation, Speech
+from .fact import DialogueFact, DialogueFactEvent, Observation
 from .fact.record import _StoredFact as FactRecord
 from .story import DialogueStory
 from .world import DialogueWorld
@@ -21,11 +21,11 @@ class _StoredFact(FactRecord):
     duration: timedelta | None = None
 
     @classmethod
-    def capture(cls, fact: Speech | Observation) -> "_StoredFact":
+    def capture(cls, fact: DialogueFact) -> "_StoredFact":
         duration = fact.duration if isinstance(fact, Observation) else None
         return cls(**FactRecord.from_fact(fact).model_dump(), duration=duration)
 
-    def materialize(self, cast: dict[str, DialogueActor]) -> Speech | Observation:
+    def materialize(self, cast: dict[str, DialogueActor]) -> DialogueFact:
         fact = super().materialize(cast)
         if self.duration is None:
             return fact

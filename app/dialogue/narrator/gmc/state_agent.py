@@ -12,7 +12,7 @@ from sgllm.llm.provider.deepseek import DeepSeek
 
 from core.narrator.gmc.situation import Situation
 
-from ...fact import DialogueFactEvent, Observation
+from ...fact import DialogueFactEvent, Narration, Observation
 from ...fact.record import _StoredFact
 from ...world import DialogueWorld
 from .state import ActorState, PlaceState, ThingState
@@ -28,8 +28,10 @@ not that a claim is true or an intended action happened. Never invent outcomes.
 Review each new fact for lasting changes. Use one tool call per item, reuse
 existing keys, and preserve still-relevant details. Check related items for
 contradictions. Keep private information private. Remove only obsolete entries.
-The proposed scene location may be stale. Correct it only for observed movement
-of the scene. Keep place descriptions separate from the current location.
+Track changes to each actor during narration. Distinguish what they experienced
+from events outside their awareness.
+Correct the scene location only for movement established by observation or
+narration. Keep place descriptions separate from the current location.
 Inspect tool results before dependent edits. When all changes are complete,
 reply exactly DONE without tools, including when no changes are necessary."""
 
@@ -100,8 +102,8 @@ def reconcile(
         # Verify
         evidence(index)
 
-        if not isinstance(facts[index], Observation) or not location.strip():
-            raise ValueError("Expected an observation and a location")
+        if not isinstance(facts[index], (Observation, Narration)) or not location.strip():
+            raise ValueError("Expected an observation or narration and a location")
 
         # Set
         draft.location = location.strip()

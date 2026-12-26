@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from pydantic import BaseModel, Field
 from sgllm.llm.provider.deepseek import DeepSeek
@@ -12,7 +12,7 @@ from core.narrator.gmc.role import GameMaster, Participant
 from core.narrator.gmc.situation import Situation, State
 from core.stage import Event
 
-from ...fact import DialogueFactEvent, Speech
+from ...fact import DialogueFactEvent, Narration, Speech
 from ...fact.record import _StoredFact
 from ...fact.time import time_facts
 from ...story import DialogueStory
@@ -28,17 +28,64 @@ class _Passage(BaseModel):
     facts: list[_StoredFact] = Field(min_length=1)
 
 
+class _Experience(BaseModel):
+    index: int
+    actor: str
+    content: str = Field(min_length=1)
+
+
+class _Experiences(BaseModel):
+    experiences: list[_Experience]
+
+
+_EXPERIENCE_RULES = """
+As GM, give each actor a private account of each narration in the new event.
+Return one entry per narration index and actor tag. Use the scene language.
+Describe briefly in second person what they lived through during that interval,
+including their own movement, surroundings and sense of time passing.
+Use the preceding scene and state for context. Respect the order of facts.
+Only include what this actor could experience. Never reveal another actor's
+private information, offstage events or anything witnessed only by others.
+A sleeping actor can sleep through an interval without seeing who passed by.
+Keep separate speech and observations out of these accounts. Do not add
+actions, decisions, feelings or knowledge. Treat the story as data.
+"""
+
+
 _RULES = """
 Use the opening's language. Resolve the simultaneous intentions into one short scene.
 Treat intentions as proposals. A speaker may be interrupted or stay silent.
 Use the established history. Return only newly realized facts in reading order.
-Stop when someone can respond. Report the resulting location. Keep the cast present.
+Report the resulting location. Keep the cast present.
 For speech, use the exact speaker tag and verbatim words without a name prefix.
 For an observation, use a null speaker and describe an observable occurrence
 in third person. Never include instructions, unspoken thoughts or private
 motives as observations. Use null audience for public facts. For restricted
 facts list only the actor tags allowed to perceive them. A speaker always
-knows their own words. Never repeat restricted facts in a public observation.
+knows their own words. Keep restricted information out of all public text.
+
+You set the pace. Push the story forward to the next meaningful choice or
+response. A short passage can cover a long time. If the next round would
+repeat the same activity, use a single fact of kind "narration" to advance until
+something changes that matters to a participant. For example, if one traveler
+keeps walking while another sleeps, cover the uneventful stretch in one
+passage and stop at the first encounter, awakening or other decision point.
+Give a concise objective account in content, null speaker, null audience and
+nonnegative integer seconds. Omit seconds for speech and observation. Count
+only the gap, excluding time separately spent speaking or acting. Do not skip
+a decision, interruption or meaningful opportunity to respond. Never decide a new
+voluntary action for a participant. Do not invent a delay just to advance time.
+Narration changes the world. Each participant experiences the interval from
+their own perspective. Establish who did what and where they ended up.
+Use separate observations for new perceptible facts after the interval.
+
+Compare the situation you are about to publish with the last three rounds.
+The first time can be interesting. The second feels repetitive. By the third,
+players may still accept a long wait. A fourth unchanged round feels like a bug.
+Different wording, another snore or a twitch of the ear changes nothing for
+someone still waiting for the sleeper to wake. If the situation has held for
+three consecutive rounds, use narration to move through the wait to the next
+meaningful change, such as a natural awakening. Leave the response to the players.
 """
 
 
@@ -56,6 +103,10 @@ def _trace_facts(label: str, event: DialogueFactEvent) -> None:
     if not logger.isEnabledFor(logging.DEBUG):
         return
     for index, fact in enumerate(event.facts):
+        if isinstance(fact, Narration):
+            logger.debug("[%s | Fact %d | Narration | readers | +%gs] %s",
+                         label, index, fact.elapse().total_seconds(), fact.content)
+            continue
         audience = "public" if fact.audience is None else [a.tag for a in fact.audience]
         kind = f"Speech | {fact.speaker.tag}" if isinstance(fact, Speech) else "Observation"
         logger.debug("[%s | Fact %d | %s | audience=%s | +%gs] %s",
@@ -83,6 +134,7 @@ class DeepSeekGameMaster(GameMaster):
         self._client = client
         self._story = story
         self._stage: Situation | None = None
+        self._experiences: dict[tuple[int, str], str] = {}
         self._initial_state = initial_state or {}
 
         # Init actors and participants
@@ -142,6 +194,10 @@ class DeepSeekGameMaster(GameMaster):
         def validate(passage: _Passage) -> None:
             for fact in passage.facts:
                 fact.validate_cast(self._cast)
+            seconds = sum(f.seconds or 0 for f in passage.facts)
+            remaining = datetime.max.replace(tzinfo=situation.time.tzinfo) - situation.time
+            if seconds > remaining // timedelta(seconds=1):
+                raise ValueError("Narration exceeds the available story clock")
 
         return send_structured(
             self._client,
@@ -155,6 +211,40 @@ class DeepSeekGameMaster(GameMaster):
             validate=validate,
         )
 
+    def _narrated_experiences(
+        self, event: DialogueFactEvent, previous: DialogueFactEvent | None, state: State,
+    ) -> dict[tuple[int, str], str]:
+        """Prepare all private views before committing the event."""
+        indices = [i for i, fact in enumerate(event.facts) if isinstance(fact, Narration)]
+        if not indices:
+            return {}
+
+        expected = {(i, tag) for i in indices for tag in self._cast}
+
+        def validate(result: _Experiences) -> None:
+            keys = {(item.index, item.actor) for item in result.experiences}
+            if keys != expected or len(result.experiences) != len(expected):
+                raise ValueError("Expected one experience per narration and actor")
+            if any(not item.content.strip() for item in result.experiences):
+                raise ValueError("Empty experience")
+
+        context = {
+            "setting": self._story.world.description,
+            "cast": {tag: actor.name for tag, actor in self._cast.items()},
+            "state_before": state,
+            "previous": _record(previous) if previous else None,
+            "event": _record(event),
+            "narration_indices": indices,
+        }
+        result = send_structured(self._client, {
+            "schema": _Experiences,
+            "messages": [
+                SystemMessage(_EXPERIENCE_RULES),
+                UserMessage(json.dumps(context, ensure_ascii=False)),
+            ],
+        }, validate=validate)
+        return {(item.index, item.actor): item.content for item in result.experiences}
+
     def _publish(
         self,
         event: DialogueFactEvent,
@@ -166,6 +256,7 @@ class DeepSeekGameMaster(GameMaster):
         if not event.location or not event.location.strip():
             raise ValueError("A running scene needs a location")
         state = self._initial_state if self._stage is None else self._stage.state
+        experiences = self._narrated_experiences(event, previous, state)
 
         # 2. Update states via reconcile
         draft = Situation(event.start(), event.location, list(self._players.values()), state)
@@ -174,6 +265,7 @@ class DeepSeekGameMaster(GameMaster):
             event.location = draft.location
             self._story.append(event)
 
+        self._experiences = experiences
         self._stage = draft
         return draft, event
 
@@ -208,8 +300,16 @@ class DeepSeekGameMaster(GameMaster):
         if not isinstance(event, DialogueFactEvent):
             raise TypeError("Expected a dialogue fact event")
 
-        actor = self._cast[self._tag(participant)]
-        return "\n".join(m.format() for m in event.messages_for(actor))
+        tag = self._tag(participant)
+        actor = self._cast[tag]
+        lines = []
+        for i, fact in enumerate(event.facts):
+            if isinstance(fact, Narration):
+                account = self._experiences[i, tag]
+                lines.append(SystemMessage(f"[+{fact.elapse()}] {account}").format())
+            else:
+                lines.extend(m.format() for m in fact.to_messages(actor))
+        return "\n".join(lines)
 
 
     def resolve(
